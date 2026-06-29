@@ -1,0 +1,522 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Let it Bee 🐝</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: #1a1a1a;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    font-family: 'Courier New', monospace;
+    overflow: hidden;
+  }
+  canvas {
+    image-rendering: pixelated;
+    border: 5px solid #D4302A;
+    box-shadow: 0 0 40px #D4302A55;
+  }
+  #ui {
+    color: #EDD94C;
+    font-size: 13px;
+    margin-top: 10px;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+  }
+</style>
+</head>
+<body>
+<canvas id="game" width="480" height="300"></canvas>
+<div id="ui">↑ ↓ or W S to fly &nbsp;|&nbsp; collect flowers &nbsp;|&nbsp; dodge obstacles</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width;
+const H = canvas.height;
+
+// Wes Anderson palette
+const WA = {
+  red:    '#D4302A',
+  blue:   '#7BBCCC',
+  pink:   '#EDB5C0',
+  yellow: '#EDD94C',
+  sage:   '#8B9B6A',
+  cream:  '#F5F0E8',
+  darkRed:'#A02020',
+  deepBlue:'#5A9BB0',
+  darkSage:'#6B7A50',
+  warmGray:'#C8BFB0',
+};
+
+let state = 'start';
+let score = 0;
+let hiScore = 0;
+let frame = 0;
+let speed = 2;
+
+const bee = { x: 90, y: H / 2, vy: 0, wingFrame: 0 };
+
+let obstacles = [];
+let flowers = [];
+let particles = [];
+let bgClouds = [];
+let lightningFlashes = []; // screen flash effects
+
+const keys = {};
+document.addEventListener('keydown', e => {
+  keys[e.key] = true;
+  if (state !== 'playing' && ['ArrowUp','ArrowDown','w','s','W','S',' '].includes(e.key)) startGame();
+});
+document.addEventListener('keyup', e => keys[e.key] = false);
+canvas.addEventListener('click', () => { if (state !== 'playing') startGame(); });
+
+let touchUp = false, touchDown = false;
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  const relY = (e.touches[0].clientY - canvas.getBoundingClientRect().top) / canvas.getBoundingClientRect().height;
+  if (relY < 0.5) touchUp = true; else touchDown = true;
+  if (state !== 'playing') startGame();
+}, { passive: false });
+canvas.addEventListener('touchend', () => { touchUp = false; touchDown = false; }, { passive: false });
+
+function startGame() {
+  state = 'playing'; score = 0; speed = 2; frame = 0;
+  bee.y = H / 2; bee.vy = 0;
+  obstacles = []; flowers = []; particles = []; lightningFlashes = [];
+  bgClouds = [];
+  for (let i = 0; i < 4; i++) {
+    bgClouds.push({ x: Math.random() * W, y: 15 + Math.random() * 70, w: 50 + Math.random() * 40, speed: 0.25 + Math.random() * 0.25 });
+  }
+}
+
+// ─── SPAWN ──────────────────────────────────────────────
+function spawnObstacle() {
+  const type = Math.random();
+  if (type < 0.4) {
+    // Tree from bottom
+    const h = 50 + Math.random() * 60;
+    obstacles.push({ type: 'tree', x: W + 10, y: H - 18 - h, w: 36, h });
+  } else if (type < 0.65) {
+    // Cloud (solid obstacle)
+    const y = 20 + Math.random() * (H - 90);
+    obstacles.push({ type: 'cloud', x: W + 10, y, w: 64, h: 30 });
+  } else if (type < 0.82) {
+    // Balloon
+    const y = 15 + Math.random() * (H - 80);
+    const color = [WA.red, WA.blue, WA.pink, WA.yellow][Math.floor(Math.random() * 4)];
+    obstacles.push({ type: 'balloon', x: W + 10, y, w: 26, h: 40, color });
+  } else {
+    // Lightning bolt from sky
+    const x = W + 10 + Math.random() * 60;
+    obstacles.push({ type: 'lightning', x, y: -10, w: 18, h: 60, vy: 3.5 + Math.random() * 2, phase: 0 });
+  }
+}
+
+function spawnFlower() {
+  const y = 35 + Math.random() * (H - 70);
+  flowers.push({ x: W + 10, y, collected: false });
+}
+
+// ─── DRAWING ────────────────────────────────────────────
+function drawRect(x, y, w, h, color) {
+  ctx.fillStyle = color;
+  ctx.fillRect(Math.round(x), Math.round(y), w, h);
+}
+
+function drawBackground() {
+  // Sky — Wes Anderson cream/blue gradient via bands
+  drawRect(0, 0, W, H * 0.65, WA.blue);
+  drawRect(0, H * 0.5, W, H * 0.2, WA.deepBlue);
+  // Horizon line
+  drawRect(0, H - 32, W, 14, WA.sage);
+  drawRect(0, H - 20, W, 6, WA.darkSage);
+  // Ground
+  drawRect(0, H - 14, W, 14, '#5c3a1e');
+  // Ground pixel texture
+  for (let i = 0; i < W; i += 10) drawRect(i, H - 14, 5, 4, '#7a5230');
+}
+
+function drawBgCloud(c) {
+  ctx.globalAlpha = 0.35;
+  ctx.fillStyle = WA.cream;
+  ctx.fillRect(Math.round(c.x), c.y, c.w, 12);
+  ctx.fillRect(Math.round(c.x) + 8, c.y - 6, c.w - 16, 10);
+  ctx.globalAlpha = 1;
+}
+
+// Bigger bee (scale ~1.6x)
+function drawBee(x, y, wf) {
+  const bx = Math.round(x - 18);
+  const by = Math.round(y - 14);
+
+  const wingOffset = Math.sin(wf * 0.55) * 5;
+  // Wings
+  ctx.globalAlpha = 0.75;
+  drawRect(bx - 14, by - 8 + wingOffset, 18, 11, '#d6f0ff');
+  drawRect(bx - 14, by - 8 + wingOffset, 18, 11, '#aaddff');
+  drawRect(bx + 14, by - 6 + wingOffset, 16, 10, '#d6f0ff');
+  ctx.globalAlpha = 1;
+
+  // Body
+  drawRect(bx + 2, by + 3, 26, 18, WA.yellow);
+  // Stripes
+  drawRect(bx + 7, by + 3, 4, 18, '#333');
+  drawRect(bx + 16, by + 3, 4, 18, '#333');
+  // Head
+  drawRect(bx + 21, by, 11, 13, WA.yellow);
+  // Eye
+  drawRect(bx + 27, by + 2, 4, 4, '#222');
+  drawRect(bx + 28, by + 3, 2, 2, '#fff');
+  // Stinger
+  drawRect(bx, by + 8, 4, 4, '#cc9900');
+  // Antennae
+  drawRect(bx + 23, by - 6, 2, 6, '#333');
+  drawRect(bx + 28, by - 8, 2, 6, '#333');
+  drawRect(bx + 21, by - 9, 4, 4, WA.pink);
+  drawRect(bx + 27, by - 11, 4, 4, WA.pink);
+}
+
+function drawTree(obs) {
+  const tx = Math.round(obs.x);
+  const ty = Math.round(obs.y);
+  const tw = obs.w;
+  const th = obs.h;
+
+  // Trunk
+  const trunkW = Math.floor(tw * 0.3);
+  const trunkH = Math.floor(th * 0.38);
+  const trunkX = tx + Math.floor((tw - trunkW) / 2);
+  drawRect(trunkX, ty + th - trunkH, trunkW, trunkH, '#7a5230');
+  drawRect(trunkX + 2, ty + th - trunkH + 3, 3, trunkH - 6, '#5c3a1e');
+
+  // Foliage layers (3 triangles stacked, pixel style)
+  const layers = [
+    { yOff: 0,    w: tw,      color: WA.sage },
+    { yOff: th * 0.22, w: tw * 0.8, color: WA.darkSage },
+    { yOff: th * 0.44, w: tw * 0.6, color: '#4a6040' },
+  ];
+
+  layers.forEach(l => {
+    const lx = tx + (tw - l.w) / 2;
+    const lh = th * 0.42;
+    ctx.fillStyle = l.color;
+    ctx.beginPath();
+    ctx.moveTo(lx, l.yOff + ty + lh);
+    ctx.lineTo(tx + tw / 2, l.yOff + ty);
+    ctx.lineTo(lx + l.w, l.yOff + ty + lh);
+    ctx.fill();
+  });
+
+  // Pixel highlight
+  drawRect(tx + tw / 2 - 2, ty + 1, 4, 4, '#aaccaa');
+}
+
+function drawCloud(obs) {
+  const cx = Math.round(obs.x);
+  const cy = Math.round(obs.y);
+  // Shadow
+  drawRect(cx + 4, cy + 4, obs.w, obs.h, WA.warmGray);
+  // Body
+  drawRect(cx, cy, obs.w, obs.h, WA.cream);
+  drawRect(cx + 4, cy + 4, obs.w - 8, obs.h - 10, '#ffffff');
+  // Bumps
+  drawRect(cx + 10, cy - 7, 14, 12, WA.cream);
+  drawRect(cx + 28, cy - 5, 12, 10, WA.cream);
+  // Outline
+  ctx.strokeStyle = WA.warmGray;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(cx, cy, obs.w, obs.h);
+}
+
+function drawBalloon(obs) {
+  const bx = Math.round(obs.x);
+  const by = Math.round(obs.y);
+  const cx = bx + 13, cy = by + 13;
+  // Shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.2)';
+  ctx.beginPath(); ctx.arc(cx + 3, cy + 3, 13, 0, Math.PI * 2); ctx.fill();
+  // Balloon
+  ctx.fillStyle = obs.color;
+  ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.fill();
+  // Highlight
+  ctx.fillStyle = 'rgba(255,255,255,0.35)';
+  ctx.beginPath(); ctx.arc(cx - 4, cy - 4, 5, 0, Math.PI * 2); ctx.fill();
+  // Outline
+  ctx.strokeStyle = 'rgba(0,0,0,0.25)'; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.stroke();
+  // Knot
+  drawRect(cx - 2, by + 26, 5, 5, obs.color);
+  // String
+  ctx.strokeStyle = '#888'; ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(cx, by + 28);
+  ctx.quadraticCurveTo(cx + Math.sin(frame * 0.04) * 5, by + 36, cx, by + 44);
+  ctx.stroke();
+}
+
+function drawLightning(obs) {
+  const lx = Math.round(obs.x);
+  const ly = Math.round(obs.y);
+  // Glow
+  ctx.shadowColor = WA.yellow;
+  ctx.shadowBlur = 12;
+  ctx.fillStyle = WA.yellow;
+  // Zigzag bolt shape (pixel)
+  const bolt = [
+    [4, 0, 6, 12],
+    [0, 10, 10, 6],
+    [5, 14, 5, 14],
+    [1, 26, 8, 6],
+    [0, 30, 6, 14],
+  ];
+  bolt.forEach(([bx, by, bw, bh]) => {
+    drawRect(lx + bx, ly + by, bw, bh, WA.yellow);
+  });
+  // White core
+  ctx.fillStyle = '#ffffff';
+  [[5,2,4,8],[2,12,6,4],[6,16,3,10],[2,28,4,8]].forEach(([bx,by,bw,bh]) => {
+    drawRect(lx + bx, ly + by, bw, bh, '#fff');
+  });
+  ctx.shadowBlur = 0;
+}
+
+function drawFlower(fl) {
+  if (fl.collected) return;
+  const fx = Math.round(fl.x);
+  const fy = Math.round(fl.y);
+  // Stem
+  drawRect(fx + 7, fy + 14, 4, 12, WA.darkSage);
+  // Petals
+  const petals = [[-8,-8],[8,-8],[0,-11],[-8,3],[8,3],[-5,-10],[5,-10]];
+  petals.forEach(([ox, oy], i) => {
+    drawRect(fx + 5 + ox, fy + 5 + oy, 8, 8, i % 2 === 0 ? WA.pink : WA.cream);
+  });
+  // Center
+  drawRect(fx + 4, fy + 2, 10, 10, WA.yellow);
+  drawRect(fx + 6, fy + 4, 6, 6, '#cc9900');
+}
+
+function drawParticles() {
+  particles.forEach(p => {
+    ctx.globalAlpha = p.alpha;
+    drawRect(p.x, p.y, p.size, p.size, p.color);
+    ctx.globalAlpha = 1;
+  });
+}
+
+function drawHUD() {
+  // Score background
+  drawRect(6, 6, 160, 22, 'rgba(0,0,0,0.4)');
+  ctx.fillStyle = WA.yellow;
+  ctx.font = `bold 14px 'Courier New'`;
+  ctx.fillText(`SCORE: ${score}`, 12, 22);
+  ctx.fillStyle = WA.cream;
+  ctx.fillText(`BEST: ${hiScore}`, W - 118, 22);
+  // Level
+  ctx.font = `11px 'Courier New'`;
+  ctx.fillStyle = WA.pink;
+  const lv = Math.floor((speed - 1.5) / 0.3) + 1;
+  ctx.fillText(`LV ${lv}`, W - 42, H - 6);
+}
+
+function drawStartScreen() {
+  drawBackground();
+  bgClouds.forEach(drawBgCloud);
+  // Overlay
+  ctx.fillStyle = 'rgba(0,0,0,0.3)';
+  ctx.fillRect(0, 0, W, H);
+  // Title box Wes Anderson style
+  drawRect(W/2 - 120, H/2 - 80, 240, 140, WA.cream);
+  drawRect(W/2 - 116, H/2 - 76, 232, 132, WA.red);
+  drawRect(W/2 - 112, H/2 - 72, 224, 124, WA.cream);
+
+  ctx.fillStyle = WA.red;
+  ctx.font = `bold 30px 'Courier New'`;
+  ctx.textAlign = 'center';
+  ctx.fillText('LET IT BEE', W / 2, H / 2 - 30);
+
+  drawBee(W / 2, H / 2 + 10, frame);
+
+  ctx.font = `11px 'Courier New'`;
+  ctx.fillStyle = '#555';
+  ctx.fillText('press any key or tap to start', W / 2, H / 2 + 48);
+  ctx.textAlign = 'left';
+}
+
+function drawDeadScreen() {
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(0, 0, W, H);
+  // Box
+  drawRect(W/2 - 110, H/2 - 70, 220, 130, WA.cream);
+  drawRect(W/2 - 106, H/2 - 66, 212, 122, WA.red);
+  drawRect(W/2 - 102, H/2 - 62, 204, 114, WA.cream);
+
+  ctx.fillStyle = WA.red;
+  ctx.font = `bold 24px 'Courier New'`;
+  ctx.textAlign = 'center';
+  ctx.fillText('GAME OVER', W / 2, H / 2 - 28);
+
+  ctx.fillStyle = '#333';
+  ctx.font = `13px 'Courier New'`;
+  ctx.fillText(`SCORE: ${score}`, W / 2, H / 2);
+  ctx.fillText(`BEST:  ${hiScore}`, W / 2, H / 2 + 20);
+
+  ctx.fillStyle = '#888';
+  ctx.font = `11px 'Courier New'`;
+  ctx.fillText('press any key or tap to retry', W / 2, H / 2 + 48);
+  ctx.textAlign = 'left';
+}
+
+// Lightning screen flash
+function drawFlash() {
+  lightningFlashes.forEach(f => {
+    ctx.globalAlpha = f.alpha * 0.25;
+    ctx.fillStyle = WA.yellow;
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalAlpha = 1;
+  });
+}
+
+// ─── COLLISION ──────────────────────────────────────────
+function collides(ax, ay, aw, ah, bx, by, bw, bh) {
+  return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+
+// ─── UPDATE ─────────────────────────────────────────────
+function update() {
+  frame++;
+  bee.wingFrame += 0.45;
+
+  bgClouds.forEach(c => { c.x -= c.speed; if (c.x + c.w < 0) c.x = W + 10; });
+  lightningFlashes.forEach(f => f.alpha -= 0.06);
+  lightningFlashes = lightningFlashes.filter(f => f.alpha > 0);
+
+  if (state !== 'playing') return;
+
+  if (frame % 300 === 0) speed = Math.min(speed + 0.3, 6);
+
+  // Bee movement
+  const up   = keys['ArrowUp']   || keys['w'] || keys['W'] || touchUp;
+  const down = keys['ArrowDown'] || keys['s'] || keys['S'] || touchDown;
+  if (up)   bee.vy = Math.max(bee.vy - 0.55, -4.5);
+  if (down) bee.vy = Math.min(bee.vy + 0.55,  4.5);
+  if (!up && !down) bee.vy *= 0.86;
+  bee.y += bee.vy;
+  if (bee.y < 12)     { bee.y = 12;     bee.vy = 0; }
+  if (bee.y > H - 34) { bee.y = H - 34; bee.vy = 0; }
+
+  // Spawn
+  const spawnInt = Math.max(55, 115 - frame * 0.04);
+  if (frame % Math.floor(spawnInt) === 0) spawnObstacle();
+  if (frame % 85 === 0) spawnFlower();
+
+  // Move obstacles
+  obstacles.forEach(o => {
+    if (o.type === 'lightning') {
+      o.y += o.vy;
+      o.phase++;
+    } else {
+      o.x -= speed;
+    }
+  });
+  obstacles = obstacles.filter(o => {
+    if (o.type === 'lightning') return o.y < H + 20;
+    return o.x > -120;
+  });
+
+  flowers.forEach(f => f.x -= speed * 0.75);
+  flowers = flowers.filter(f => f.x > -30 && !f.collected);
+
+  // Bee hitbox (slightly forgiving)
+  const bh = { x: bee.x - 10, y: bee.y - 8, w: 18, h: 14 };
+
+  // Obstacle collisions
+  for (const o of obstacles) {
+    let hit = false;
+    if (o.type === 'tree')      hit = collides(bh.x, bh.y, bh.w, bh.h, o.x + 4, o.y, o.w - 8, o.h);
+    else if (o.type === 'cloud')    hit = collides(bh.x, bh.y, bh.w, bh.h, o.x, o.y, o.w, o.h);
+    else if (o.type === 'balloon')  hit = collides(bh.x, bh.y, bh.w, bh.h, o.x, o.y, 26, 26);
+    else if (o.type === 'lightning') hit = collides(bh.x, bh.y, bh.w, bh.h, o.x + 2, o.y, 14, o.h);
+
+    if (hit) {
+      state = 'dead';
+      hiScore = Math.max(hiScore, score);
+      for (let i = 0; i < 16; i++) {
+        particles.push({
+          x: bee.x, y: bee.y,
+          vx: (Math.random() - 0.5) * 6, vy: (Math.random() - 0.5) * 6,
+          color: [WA.yellow, WA.pink, WA.cream, WA.red][Math.floor(Math.random()*4)],
+          alpha: 1, size: 4 + Math.random() * 5
+        });
+      }
+      if (o.type === 'lightning') lightningFlashes.push({ alpha: 1 });
+      return;
+    }
+  }
+
+  // Flower collisions
+  for (const f of flowers) {
+    if (!f.collected && collides(bh.x, bh.y, bh.w, bh.h, f.x - 8, f.y - 8, 22, 22)) {
+      f.collected = true;
+      score += 10;
+      for (let i = 0; i < 8; i++) {
+        particles.push({
+          x: f.x, y: f.y,
+          vx: (Math.random() - 0.5) * 4, vy: (Math.random() - 0.5) * 4,
+          color: [WA.pink, WA.yellow, WA.cream][Math.floor(Math.random()*3)],
+          alpha: 1, size: 3
+        });
+      }
+    }
+  }
+
+  // Particles
+  particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.alpha -= 0.035; });
+  particles = particles.filter(p => p.alpha > 0);
+
+  // Survival score
+  if (frame % 30 === 0) score += 1;
+}
+
+// ─── DRAW ───────────────────────────────────────────────
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  if (state === 'start') { drawStartScreen(); return; }
+
+  drawBackground();
+  bgClouds.forEach(drawBgCloud);
+  drawFlash();
+
+  obstacles.forEach(o => {
+    if (o.type === 'tree')         drawTree(o);
+    else if (o.type === 'cloud')   drawCloud(o);
+    else if (o.type === 'balloon') drawBalloon(o);
+    else if (o.type === 'lightning') drawLightning(o);
+  });
+
+  flowers.forEach(drawFlower);
+  drawParticles();
+
+  if (state === 'playing') drawBee(bee.x, bee.y, bee.wingFrame);
+
+  drawHUD();
+  if (state === 'dead') drawDeadScreen();
+}
+
+// Init bg clouds for start
+for (let i = 0; i < 4; i++) {
+  bgClouds.push({ x: Math.random() * W, y: 15 + Math.random() * 70, w: 50 + Math.random() * 40, speed: 0.25 + Math.random() * 0.25 });
+}
+
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+loop();
+</script>
+</body>
+</html>
